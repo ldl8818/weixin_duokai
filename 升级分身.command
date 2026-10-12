@@ -30,6 +30,26 @@ PB="/usr/libexec/PlistBuddy"
 MAIN_APP="/Applications/WeChat.app"
 MAIN_ID="com.tencent.xinWeChat"
 
+# 新图标布局必须走共用同步流程，不能把启动器误当成旧分身删除。
+if python3 -B - "$SCRIPT_DIR" <<'PY_CHECK'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from clone_launchers import is_launcher, legacy_runtime_app, legacy_visible_app, runtime_app, visible_app
+apps = Path('/Applications')
+sys.exit(0 if any(visible_app(apps, n).exists() or runtime_app(apps, n).exists()
+                 or legacy_runtime_app(apps, n).exists()
+                 or is_launcher(legacy_visible_app(apps, n), n)
+                 for n in (2, 3)) else 1)
+PY_CHECK
+then
+  if [ "$CREATE_ONLY" -eq 1 ]; then
+    echo '独立入口或分身本体已存在，拒绝重复创建；请使用启动入口同步。' >&2
+    exit 1
+  fi
+  exec python3 -B "$SCRIPT_DIR/sync_clones.py"
+fi
+
 # ---------- 工具函数 ----------
 red()    { printf '\033[31m%s\033[0m\n' "$*"; }
 green()  { printf '\033[32m%s\033[0m\n' "$*"; }

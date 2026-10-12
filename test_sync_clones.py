@@ -7,14 +7,17 @@ from pathlib import Path
 from sync_clones import MAIN_ID, sync_one, version
 
 
-def make_app(path, number=None, release='4.1.15', build='270100'):
+def make_app(path, number=None, release='4.1.15', build='270100', policy=True):
     (path / 'Contents').mkdir(parents=True)
     data = dict(CFBundleIdentifier=MAIN_ID if number is None else f'{MAIN_ID}.clone{number}',
-                CFBundleShortVersionString=release, CFBundleVersion=build)
+                CFBundleShortVersionString=release, CFBundleVersion=build, TestPolicyCurrent=policy)
     (path / 'Contents/Info.plist').write_bytes(plistlib.dumps(data))
 
 
 class FakeMac:
+    def policy_current(self, app):
+        return plistlib.loads((app / 'Contents/Info.plist').read_bytes()).get('TestPolicyCurrent', False)
+
     def __init__(self):
         self.running = False
         self.prepared = 0
@@ -39,6 +42,7 @@ class FakeMac:
         path = staged / 'Contents/Info.plist'
         data = plistlib.loads(path.read_bytes())
         data['CFBundleIdentifier'] = f'{MAIN_ID}.clone{number}'
+        data['TestPolicyCurrent'] = True
         path.write_bytes(plistlib.dumps(data))
         if self.change_source:
             data['CFBundleVersion'] = '270102'
@@ -80,6 +84,52 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(self.sync())
         self.assertEqual(self.backend.prepared, 0)
         self.assertEqual(len(self.backend.launched), 1)
+
+    def test_same_version_repairs_outdated_policy(self):
+        make_app(self.app, 2, policy=False)
+        self.assertIsNone(self.sync())
+        self.assertEqual(self.backend.prepared, 1)
+        self.assertTrue(self.backend.policy_current(self.app))
+
+    def test_running_outdated_policy_is_deferred(self):
+        make_app(self.app, 2, policy=False)
+        self.backend.running = True
+        self.assertIn('延后', self.sync())
+        self.assertEqual(self.backend.prepared, 0)
+
+    def test_newer_unsafe_clone_is_neither_downgraded_nor_launched(self):
+        make_app(self.app, 2, release='4.1.16', policy=False)
+        self.assertIn('先升级主微信', self.sync())
+        self.assertEqual(self.backend.prepared, 0)
+        self.assertEqual(self.backend.launched, [])
+
+    def test_failed_repair_does_not_restart_unsafe_backup(self):
+        make_app(self.app, 2, policy=False)
+        self.backend.ready = False
+        self.assertIn('更新失败', self.sync())
+        self.assertFalse(self.backend.policy_current(self.app))
+        self.assertEqual(len(self.backend.launched), 1)
+
+    def test_prepare_failure_does_not_launch_unsafe_app(self):
+        make_app(self.app, 2, policy=False)
+        self.backend.fail_prepare = True
+        self.assertIn('签名失败', self.sync())
+        self.assertEqual(self.backend.launched, [])
+
+    def test_invalid_prepared_policy_keeps_old_app(self):
+        self.old_app()
+        before = version(self.app)
+        original = self.backend.policy_current
+        self.backend.policy_current = lambda app: app.name != 'staged.app' and original(app)
+        self.assertIn('策略验证失败', self.sync())
+        self.assertEqual(version(self.app), before)
+
+    def test_interrupted_unsafe_backup_is_restored_without_launch(self):
+        self.work.mkdir()
+        make_app(self.work / 'previous.app', 2, policy=False)
+        self.assertIn('已恢复', self.sync())
+        self.assertTrue(self.app.exists())
+        self.assertEqual(self.backend.launched, [])
 
     def test_newer_clone_is_not_downgraded(self):
         make_app(self.app, 2, release='4.1.16')

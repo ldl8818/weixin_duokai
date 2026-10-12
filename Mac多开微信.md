@@ -1,7 +1,7 @@
 # Mac 微信多开方案
 
 > **目标读者**：本机用户野肆、未来的 AI 助手、其他人。
-> **目标**：照着这份文档，**10 分钟内**完成"首次部署"或"主版本升级时同步升级分身"，且**不丢任何聊天记录**。
+> **目标**：部署主微信与两个分身，启动前从主微信同步版本。脚本不修改聊天容器；微信自身的数据迁移与聊天完整性仍需备份及验收。
 > **部署目标**：3 个微信（1 主 + 2 分身）。本机最新验收状态见 `ROADMAP.md`。
 > **当前创建入口**：`bash 升级分身.command --create-only`；拒绝覆盖已有分身。新版桌面启动器启动时也会创建缺失分身，并自动同步较新的主微信版本；运行中的分身延后更新。自动同步与失败恢复的完整行为见 `README.md`。
 > **4.1.15（270100）兼容修正**：须保留主程序沙盒权限并映射分身应用身份／应用组。先重签内嵌组件，再只给最外层主程序应用权限，不把这份权限与 `--deep` 混用。下文手工 Phase 6 的旧签名步骤不适用于该版本，请使用已更新脚本；签名通过不代表启动通过。
@@ -12,8 +12,8 @@
 
 | 脚本 | 用途 |
 |---|---|
-| `升级分身.command` | 主微信升级后，双击此文件一键升级所有分身（备份 → 关进程 → 删旧 → 克隆 → 改 ID + 显示名 → 重签 → 注册 → 修启动台，全自动）。配置分身数量编辑脚本顶部 `N_CLONES`。 |
-| `生成三开微信App.command` | 双击一次生成桌面快捷启动器 `~/Desktop/微信三开.app`（自带微信图标）。之后双击桌面那个 .app 即可同时启动 3 个微信。 |
+| `升级分身.command` | 新图标布局下使用共用启动前同步流程；旧布局保留手动流程。`--create-only` 用于首次创建。 |
+| `生成三开微信App.command` | 为已退出分身安装独立图标入口，并生成桌面三开入口。单点微信2／微信3先同步该分身，再启动。 |
 
 > 第一次运行 `.command` 文件如果系统提示"无法验证开发者"：右键 → 打开 → 选"打开"。
 > 脚本失效、想理解原理、或需要手工排查时，往下看完整章节。
@@ -26,29 +26,33 @@ macOS 把每个 App 的数据隔离在沙盒目录 `~/Library/Containers/<Bundle
 
 所以多开需要克隆主微信、改 Bundle ID 和显示名、配置更新策略，并按当前版本正确处理签名与沙盒权限。
 
-**🔑 最重要的一句话（背下来）**：聊天记录跟 **Bundle ID 走**，不跟 App 文件名/位置走。换 App、删 App、重新克隆都不会动数据——只要 Bundle ID 不变，新 App 启动后自动接管原沙盒。
+聊天记录归属于分身的 **Bundle ID**。移动或同步程序时保留原身份，脚本不修改聊天容器；微信启动后可能自行迁移数据，聊天完整性仍需另行验收。
 
 ---
 
-## 当前部署状态
+## 安装独立入口后的布局
 
 | 应用文件 | Bundle ID | 沙盒容器（聊天记录所在） |
 |---|---|---|
 | `/Applications/WeChat.app` | `com.tencent.xinWeChat` | `~/Library/Containers/com.tencent.xinWeChat/` |
-| `/Applications/WeChat 2.app` | `com.tencent.xinWeChat.clone2` | `~/Library/Containers/com.tencent.xinWeChat.clone2/` |
-| `/Applications/WeChat 3.app` | `com.tencent.xinWeChat.clone3` | `~/Library/Containers/com.tencent.xinWeChat.clone3/` |
+| `~/Library/Application Support/WeChatClones/Runtime.noindex/WeChat 2.app` | `com.tencent.xinWeChat.clone2` | `~/Library/Containers/com.tencent.xinWeChat.clone2/` |
+| `~/Library/Application Support/WeChatClones/Runtime.noindex/WeChat 3.app` | `com.tencent.xinWeChat.clone3` | `~/Library/Containers/com.tencent.xinWeChat.clone3/` |
+
+可见的 `/Applications/微信2.app` 和 `/Applications/微信3.app` 是独立启动入口，身份分别为 `local.wechat.clone-launcher2`、`local.wechat.clone-launcher3`；本体身份及聊天容器不变。Dock 应固定可见入口，不固定隐藏本体。当前设备哪些分身已完成迁移见 `ROADMAP.md`。
 
 **命名约定**（**未来扩展时务必遵守**）：
-- App 文件名：`WeChat <N>.app`（数字前留一个空格）
+- 可见入口文件名：`微信<N>.app`；资源目录中的本体文件名保持 `WeChat <N>.app`。
 - Bundle ID：`com.tencent.xinWeChat.clone<N>`
-- 显示名：中文 `微信 <N>` / 英文 `WeChat <N>`
+- 入口显示名：`微信<N>`，例如“微信2”“微信3”。
 - N 从 2 开始递增
 
 > 历史教训：之前用过三种命名（`xinWeChat2` / `xin.wechat2` / `xinWeChat.clone2` 共存），导致容器残留满天飞。统一用 `.clone<N>` 后才干净。**新增分身一定走这个命名约定。**
 
 ---
 
-## 升级 SOP（主微信被 App Store 升级后，同步升级分身）
+## 旧布局手工 SOP（不适用于独立入口布局）
+
+安装独立入口后，不得按下文删除或重新克隆可见路径；该路径已是启动器。日常直接点击微信2／微信3即可同步，或执行共用脚本。下文仅保留为旧布局原理参考，签名仍以当前共用实现为准。
 
 主微信跟着 App Store 自动升级，**分身 App 不会自动跟随**——分身只是主程序的克隆副本，主版本升级后分身仍停留在旧版。
 
@@ -142,7 +146,7 @@ bash configure_clone_updates.sh "/Applications/WeChat 2.app"
 bash configure_clone_updates.sh "/Applications/WeChat 3.app"
 ```
 
-分身使用脚本同步主微信版本，不自动下载安装更新。微信仍可能在启动后检查版本或提示更新，不要在分身内手动安装更新。此步骤同时更新分身的应用默认值和用户偏好，不改变主微信，也不触碰聊天记录。完成后继续执行下一节重签名，不能直接启动尚未重签的分身。
+分身只使用脚本同步主微信版本。策略脚本停用分身内的 Sparkle 安装服务，在更新器启动检查时阻断助手生成；详细机制和只读检查入口见 `README.md`。不要在分身内安装更新。此步骤不改变主微信，也不触碰聊天记录。完成后使用当前共用签名流程，不能直接启动尚未重签的分身。
 
 ### Phase 6 — adhoc 重签 + 注册到系统
 
@@ -285,7 +289,7 @@ killall Dock
 | `rm -rf ~/Library/Containers/com.tencent.xinWeChat.clone2` | **聊天记录永久丢失** | `trash` 移到废纸篓 |
 | `defaults write com.apple.dock ResetLaunchPad -bool true && killall Dock` | 启动台所有图标排列重置回字母序 | 用 SQLite UPDATE 精准改单行 |
 | 只改 `Info.plist` 的 `CFBundleDisplayName` | 中文系统 Finder 仍显示"微信"（本地化字符串覆盖） | 同时改 zh-Hans / zh-Hant / en 的 `InfoPlist.strings` |
-| 用"跳转 applet"间接启动分身 | 多一层 99KB 中间程序，升级时还得维护 | 直接把分身 App 命名为 `WeChat <N>.app` |
+| 旧跳转 applet 只负责打开本体，不能同步更新 | 独立维护容易遗漏版本检查 | 当前入口统一调用 `sync_clones.py`，由生成脚本一起维护 |
 | 触碰 `com.tencent.xinWeChat.WeChatFileProviderExtension` / `.WeChatMacShare` | 破坏系统级集成 | 不动它们，跟多开无关 |
 
 ---

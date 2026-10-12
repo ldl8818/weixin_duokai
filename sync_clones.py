@@ -1,5 +1,6 @@
 """Launch three WeChats, updating stopped clones transactionally from the main app."""
 import fcntl
+import argparse
 import os
 import plistlib
 import re
@@ -11,6 +12,7 @@ import time
 from pathlib import Path
 
 from prepare_clone import MAIN_ID, configure, run
+from clone_launchers import clone_app
 
 LS = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 
@@ -34,6 +36,10 @@ def version(app):
 
 
 class Mac:
+    def policy_current(self, app):
+        return subprocess.run(['/bin/bash', str(Path(__file__).with_name('configure_clone_updates.sh')),
+                               '--check', str(app)], capture_output=True).returncode == 0
+
     def processes(self, app):
         prefix = str(app) + '/Contents/'
         rows = run('/bin/ps', '-axo', 'pid=,comm=').stdout.decode().splitlines()
@@ -81,6 +87,11 @@ class Mac:
 
 
 def sync_one(main, app, number, work, backend):
+    def launch_existing():
+        # A failed repair must not restart the updater loop in an unsafe backup.
+        if app.exists() and backend.policy_current(app):
+            backend.launch(app)
+
     work.mkdir(parents=True, exist_ok=True)
     backup, staged, failed = [work / name for name in ('previous.app', 'staged.app', 'failed.app')]
     # A backup left by interruption is never silently discarded.
@@ -93,20 +104,25 @@ def sync_one(main, app, number, work, backend):
             app.rename(failed)
         backup.rename(app)
         backend.register(app)
-        backend.launch(app)
+        launch_existing()
         return f'微信{number}已恢复上次升级前的版本，本次暂不再次升级。'
     if app.exists() and info(app)['CFBundleIdentifier'] != f'{MAIN_ID}.clone{number}':
         raise ValueError(f'微信{number}应用身份不匹配，拒绝覆盖。')
     target = version(main)
     if app.exists() and version(app) >= target:
-        backend.launch(app)
-        return None
+        if backend.policy_current(app):
+            backend.launch(app)
+            return None
+        if version(app) > target:
+            return f'微信{number}需修复更新策略，但版本高于主微信；请先升级主微信，本次未启动分身。'
     if backend.processes(app):
         return f'微信{number}正在运行，已延后更新；退出它后再打开启动器。'
     if staged.exists():
         shutil.rmtree(staged)
     try:
         backend.prepare(main, staged, number)
+        if not backend.policy_current(staged):
+            raise RuntimeError('分身更新策略验证失败。')
         if version(main) != target or version(staged) != target:
             raise RuntimeError('主微信在准备过程中版本发生变化，请重新启动。')
         if backend.processes(app):
@@ -128,7 +144,7 @@ def sync_one(main, app, number, work, backend):
             if backup.exists():
                 backup.rename(app)
                 backend.register(app)
-                backend.launch(app)
+                launch_existing()
             raise
         if backup.exists():
             shutil.rmtree(backup)
@@ -138,29 +154,30 @@ def sync_one(main, app, number, work, backend):
     except Exception as error:
         # Preparation failure leaves the old application in place.
         if app.exists() and not backup.exists() and not backend.processes(app):
-            backend.launch(app)
+            launch_existing()
         detail = error.stderr.decode(errors='replace') if isinstance(error, subprocess.CalledProcessError) else str(error)
         return f'微信{number}更新失败：{detail}\n旧程序如存在已保留；未修改聊天数据。'
 
 
-def main():
-    main_app = Path('/Applications/WeChat.app')
-    state = Path('/Applications/.wechat-clone-update')
+def main(argv=None, applications=Path('/Applications')):
+    parser = argparse.ArgumentParser(description='启动前从主微信同步分身。')
+    parser.add_argument('--clone', type=int, choices=(2, 3), help='只同步并启动指定分身')
+    args = parser.parse_args(argv)
+    main_app = applications / 'WeChat.app'
+    state = applications / '.wechat-clone-update'
     state.mkdir(exist_ok=True)
     with (state / 'update.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print('另一个启动器正在检查或更新，请稍候。')
-            return 0
+        # Separate icon clicks must queue, not silently lose the second launch.
+        fcntl.flock(lock, fcntl.LOCK_EX)
         backend = Mac()
         if info(main_app)['CFBundleIdentifier'] != MAIN_ID:
             raise ValueError('主微信应用身份不匹配。')
-        backend.launch(main_app)
+        if args.clone is None:
+            backend.launch(main_app)
         messages = []
-        for number in (2, 3):
+        for number in ((args.clone,) if args.clone is not None else (2, 3)):
             try:
-                message = sync_one(main_app, Path(f'/Applications/WeChat {number}.app'),
+                message = sync_one(main_app, clone_app(main_app.parent, number),
                                    number, state / f'clone{number}', backend)
                 if message:
                     messages.append(message)
