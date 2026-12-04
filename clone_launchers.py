@@ -9,6 +9,18 @@ from prepare_clone import run
 
 ROOT = Path(__file__).resolve().parent
 LAUNCHER_ID = 'local.wechat.clone-launcher'
+# Stable Homebrew link: sys.executable is python@3.x/bin/python3.x and breaks
+# the launcher once Homebrew moves to another minor version.
+STABLE_PYTHON = Path('/opt/homebrew/bin/python3')
+
+
+def launcher_runner(number=None):
+    import shlex
+    python = STABLE_PYTHON if STABLE_PYTHON.exists() else Path(sys.executable)
+    runner = '#!/bin/bash\nset -euo pipefail\nSCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"\n'
+    runner += f'exec {shlex.quote(str(python))} -B "$SCRIPT_DIR/sync_clones.py"'
+    runner += '' if number is None else f' --clone {number}'
+    return runner + '\n'
 
 
 def read_info(app):
@@ -67,11 +79,7 @@ end try
     for name in ('sync_clones.py', 'prepare_clone.py', 'configure_clone_updates.sh', 'clone_launchers.py'):
         shutil.copy2(ROOT / name, resources / name)
     # Use a fixed interpreter path; Finder does not inherit the terminal PATH.
-    import shlex
-    runner = '#!/bin/bash\nset -euo pipefail\nSCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"\n'
-    runner += f'exec {shlex.quote(sys.executable)} -B "$SCRIPT_DIR/sync_clones.py"'
-    runner += '' if number is None else f' --clone {number}'
-    (resources / 'run.sh').write_text(runner + '\n')
+    (resources / 'run.sh').write_text(launcher_runner(number))
     probe = ROOT / 'clone_health'
     if probe.exists():
         shutil.copy2(probe, resources / 'clone_health')

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import sync_clones
-from clone_launchers import (LAUNCHER_ID, clone_app, install_one, is_launcher,
+from clone_launchers import (LAUNCHER_ID, clone_app, install_one, is_launcher, launcher_runner,
                              legacy_runtime_app, legacy_visible_app, runtime_app, visible_app)
 from test_sync_clones import FakeMac, make_app
 
@@ -216,6 +216,30 @@ print('launched', flush=True)
                 if child.poll() is None:
                     child.kill()
                     child.wait()
+
+
+class LauncherRunnerTests(unittest.TestCase):
+    def test_runner_uses_stable_homebrew_python_not_versioned_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stable = Path(tmp) / 'python3'
+            stable.symlink_to(sys.executable)
+            with patch('clone_launchers.STABLE_PYTHON', stable):
+                runner = launcher_runner(2)
+        self.assertIn(f'exec {stable} -B "$SCRIPT_DIR/sync_clones.py" --clone 2', runner)
+        self.assertNotIn('python@3', runner)
+
+    def test_combined_launcher_runner_has_no_clone_argument(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stable = Path(tmp) / 'python3'
+            stable.symlink_to(sys.executable)
+            with patch('clone_launchers.STABLE_PYTHON', stable):
+                runner = launcher_runner()
+        self.assertTrue(runner.rstrip().endswith('"$SCRIPT_DIR/sync_clones.py"'))
+
+    def test_runner_falls_back_to_current_python_without_homebrew(self):
+        with patch('clone_launchers.STABLE_PYTHON', Path('/nonexistent/python3')):
+            runner = launcher_runner(3)
+        self.assertIn(f'exec {sys.executable} -B', runner)
 
 
 if __name__ == '__main__':
