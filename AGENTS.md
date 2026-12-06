@@ -1,4 +1,4 @@
-# wexin_duokai 项目规范
+# weixin_duokai 项目规范
 
 ## 项目定位与核心功能
 
@@ -10,7 +10,7 @@ macOS 微信多开（主微信加两个独立 Bundle ID 分身）的创建、独
 ## 核心目录结构
 
 ```text
-wexin_duokai/
+weixin_duokai/
 ├── 升级分身.command              # 一键同步升级入口（--create-only 首次创建，文件名不可改）
 ├── 生成三开微信App.command       # 安装独立启动器与桌面「微信三开.app」（文件名不可改，需 swiftc）
 ├── configure_clone_updates.sh    # 分身更新策略唯一实现（禁用 Sparkle 安装器）

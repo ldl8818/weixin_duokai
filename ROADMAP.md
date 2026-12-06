@@ -1,4 +1,4 @@
-# wexin_duokai ROADMAP
+# weixin_duokai ROADMAP
 
 > 本项目进度快照源；同一事项只留一个当前状态，历史「下一步」不构成授权。本机诊断历史与恢复材料另行保留，不纳入公开仓库。
 
